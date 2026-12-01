@@ -414,7 +414,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 
 	// Peer message retries aren't implemented yet
 	if !req.Peer {
-		err = cli.addRecentMessage(ctx, to, req.ID, message, nil, req.PerDeviceMessage)
+		err = cli.addRecentMessageWithNodes(ctx, to, req.ID, message, nil, req.AdditionalNodes, req.PerDeviceMessage)
 		if err != nil {
 			return
 		}

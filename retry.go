@@ -42,8 +42,14 @@ type recentMessageKey struct {
 
 type RecentMessage struct {
 	perDeviceMessage func(types.JID) *waE2E.Message
-	wa               *waE2E.Message
-	fb               *waMsgApplication.MessageApplication
+	// PILOT-STATUS FORK (retry keeps additional nodes): a private copy of the original
+	// send's SendRequestExtra.AdditionalNodes (e.g. <biz><interactive type="native_flow"/></biz>),
+	// so that the retry stanza carries them too. Only kept in the in-memory cache: the DB
+	// retry store (UseRetryMessageStore) persists the protobuf alone, so a retry served from
+	// it goes out without these nodes, as before.
+	additionalNodes []waBinary.Node
+	wa              *waE2E.Message
+	fb              *waMsgApplication.MessageApplication
 }
 
 func (rm RecentMessage) IsEmpty() bool {
@@ -51,6 +57,12 @@ func (rm RecentMessage) IsEmpty() bool {
 }
 
 func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.MessageID, wa *waE2E.Message, fb *waMsgApplication.MessageApplication, perDeviceMessage ...func(types.JID) *waE2E.Message) error {
+	return cli.addRecentMessageWithNodes(ctx, to, id, wa, fb, nil, perDeviceMessage...)
+}
+
+// PILOT-STATUS FORK (retry keeps additional nodes): addRecentMessage that also remembers the
+// send's additional nodes (copied, so later changes to the caller's slice don't leak in).
+func (cli *Client) addRecentMessageWithNodes(ctx context.Context, to types.JID, id types.MessageID, wa *waE2E.Message, fb *waMsgApplication.MessageApplication, additionalNodes *[]waBinary.Node, perDeviceMessage ...func(types.JID) *waE2E.Message) error {
 	// Callbacks cannot be persisted: never store the base variant for these sends.
 	if cli.UseRetryMessageStore && (len(perDeviceMessage) == 0 || perDeviceMessage[0] == nil) {
 		var buf []byte
@@ -85,6 +97,11 @@ func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.
 		delete(cli.recentMessagesMap, cli.recentMessagesList[cli.recentMessagesPtr])
 	}
 	cli.recentMessagesMap[key] = RecentMessage{wa: wa, fb: fb}
+	if additionalNodes != nil && len(*additionalNodes) > 0 {
+		msg := cli.recentMessagesMap[key]
+		msg.additionalNodes = cloneNodes(*additionalNodes)
+		cli.recentMessagesMap[key] = msg
+	}
 	if len(perDeviceMessage) > 0 {
 		msg := cli.recentMessagesMap[key]
 		msg.perDeviceMessage = perDeviceMessage[0]
@@ -97,6 +114,49 @@ func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.
 	}
 	cli.recentMessagesLock.Unlock()
 	return nil
+}
+
+// retryExtraParams rebuilds the node extras of the original send that survive a retry:
+// only the additional nodes (PILOT-STATUS FORK, retry keeps additional nodes). The nodes are
+// copied again so the stanza never aliases the cache. Without stored nodes this is
+// nodeExtraParams{}, i.e. exactly what the retry used before.
+func (rm *RecentMessage) retryExtraParams() nodeExtraParams {
+	if len(rm.additionalNodes) == 0 {
+		return nodeExtraParams{}
+	}
+	nodes := cloneNodes(rm.additionalNodes)
+	return nodeExtraParams{additionalNodes: &nodes}
+}
+
+// cloneNodes deep-copies nodes: attribute maps, child nodes and byte contents.
+func cloneNodes(nodes []waBinary.Node) []waBinary.Node {
+	if nodes == nil {
+		return nil
+	}
+	out := make([]waBinary.Node, len(nodes))
+	for i, node := range nodes {
+		out[i] = cloneNode(node)
+	}
+	return out
+}
+
+func cloneNode(node waBinary.Node) waBinary.Node {
+	clone := waBinary.Node{Tag: node.Tag}
+	if node.Attrs != nil {
+		clone.Attrs = make(waBinary.Attrs, len(node.Attrs))
+		for k, v := range node.Attrs {
+			clone.Attrs[k] = v
+		}
+	}
+	switch content := node.Content.(type) {
+	case []waBinary.Node:
+		clone.Content = cloneNodes(content)
+	case []byte:
+		clone.Content = append([]byte(nil), content...)
+	default:
+		clone.Content = content
+	}
+	return clone
 }
 
 func (cli *Client) getRecentMessage(to types.JID, id types.MessageID) RecentMessage {
@@ -400,7 +460,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	var content []waBinary.Node
 	if msg.wa != nil {
 		content = cli.getMessageContent(
-			*encrypted, msg.wa, attrs, includeDeviceIdentity, nodeExtraParams{},
+			*encrypted, msg.wa, attrs, includeDeviceIdentity, msg.retryExtraParams(),
 		)
 	} else {
 		content = []waBinary.Node{
