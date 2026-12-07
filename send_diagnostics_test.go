@@ -58,15 +58,17 @@ func TestGroupSendDetails(t *testing.T) {
 }
 
 func retryReceiptFor(env *skdTestEnv, dev types.JID, id string) (*events.Receipt, *waBinary.Node) {
-	return &events.Receipt{
-			MessageSource: types.MessageSource{Chat: env.group, Sender: dev, IsGroup: true},
-			MessageIDs:    []types.MessageID{id},
-			Type:          types.ReceiptTypeRetry,
-		}, &waBinary.Node{
-			Tag:     "receipt",
-			Attrs:   waBinary.Attrs{"id": id, "from": env.group, "participant": dev},
-			Content: []waBinary.Node{{Tag: "retry", Attrs: waBinary.Attrs{"id": id, "t": "1793000000", "count": "2"}}},
-		}
+	receipt := &events.Receipt{
+		MessageSource: types.MessageSource{Chat: env.group, Sender: dev, IsGroup: true},
+		MessageIDs:    []types.MessageID{id},
+		Type:          types.ReceiptTypeRetry,
+	}
+	node := &waBinary.Node{
+		Tag:     "receipt",
+		Attrs:   waBinary.Attrs{"id": id, "from": env.group, "participant": dev},
+		Content: []waBinary.Node{{Tag: "retry", Attrs: waBinary.Attrs{"id": id, "t": "1793000000", "count": "2"}}},
+	}
+	return receipt, node
 }
 
 func TestRetryReceiptObserverOutcomes(t *testing.T) {
