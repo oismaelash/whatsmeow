@@ -130,6 +130,9 @@ type SendResponse struct {
 
 	// The chat JID the message was actually sent to.
 	Chat types.JID
+
+	// PILOT-STATUS FORK (send diagnostics): see GroupSendDetails.
+	groupDetails *groupSendDetails
 }
 
 // SendRequestExtra contains the optional parameters for SendMessage.
@@ -437,6 +440,9 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	// committed below once the server accepted the message.
 	if to.Server == types.GroupServer {
 		extraParams.skd = &skdSendState{}
+		// PILOT-STATUS FORK (send diagnostics)
+		extraParams.groupDetails = &groupSendDetails{}
+		resp.groupDetails = extraParams.groupDetails
 	}
 	if to == types.StatusBroadcastJID {
 		extraParams.sentDevices = &[]types.JID{}
@@ -501,6 +507,9 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		cli.commitSKDRecipients(ctx, extraParams.skd)
 	}
 	expectedPHash := ag.OptionalString("phash")
+	if resp.groupDetails != nil {
+		resp.groupDetails.serverPHash = expectedPHash
+	}
 	if len(expectedPHash) > 0 && phash != expectedPHash {
 		cli.Log.Warnf("Server returned different participant list hash (%s != %s) when sending to %s. Some devices may not have received the message.", phash, expectedPHash, to)
 		if extraParams.sentDevices != nil {
@@ -814,6 +823,9 @@ type nodeExtraParams struct {
 	// A pointer: nodeExtraParams is passed BY VALUE, so a plain slice set deep in
 	// prepareGroupMessageNode never reached the caller (prod 11/11: the log never fired).
 	sentDevices *[]types.JID
+
+	// PILOT-STATUS FORK (send diagnostics): filled for group sends, see GroupSendDetails.
+	groupDetails *groupSendDetails
 }
 
 func (cli *Client) sendGroup(
@@ -905,6 +917,20 @@ func (cli *Client) prepareGroupMessageNode(
 	node.Attrs["phash"] = phash
 	if extraParams.sentDevices != nil {
 		*extraParams.sentDevices = allDevices
+	}
+	if details := extraParams.groupDetails; details != nil {
+		details.keyID = signalSKDMessage.ID()
+		details.iteration = signalSKDMessage.Iteration()
+		details.phash = phash
+		ownJID, ownLID := cli.getOwnID(), cli.getOwnLID()
+		for _, dev := range allDevices {
+			if dev != ownJID && dev != ownLID {
+				details.devices++
+			}
+		}
+		if keyed, ok := node.GetOptionalChildByTag("participants"); ok {
+			details.keyed = len(keyed.GetChildren())
+		}
 	}
 	skMsg := waBinary.Node{
 		Tag:     "enc",

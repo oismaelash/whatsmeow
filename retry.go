@@ -254,12 +254,14 @@ func (cli *Client) tryHandleRetryReceipt(ctx context.Context, receipt *events.Re
 		err := recover()
 		if err != nil {
 			cli.Log.Errorf("Retry receipt handler panicked: %v\n%s", err, debug.Stack())
+			cli.observeRetryReceipt(receipt, node, "panic")
 		}
 	}()
 	defer cli.maybeDeferredAck(ctx, node)(&cancelled)
 	if cli.retrySema != nil {
 		err := cli.retrySema.Acquire(ctx, 1)
 		if err != nil {
+			cli.observeRetryReceipt(receipt, node, "cancelled")
 			return
 		}
 		defer cli.retrySema.Release(1)
@@ -267,6 +269,7 @@ func (cli *Client) tryHandleRetryReceipt(ctx context.Context, receipt *events.Re
 	err := cli.handleRetryReceipt(ctx, receipt, node)
 	if err != nil {
 		cli.Log.Errorf("Failed to handle retry receipt for %s/%s from %s: %v", receipt.Chat, receipt.MessageIDs[0], receipt.Sender, err)
+		cli.observeRetryReceipt(receipt, node, retryOutcomeFromError(err))
 		cancelled = errors.Is(err, context.Canceled) || errors.Is(err, ErrNotConnected)
 	}
 }
@@ -294,7 +297,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	if err != nil {
 		return err
 	} else if msg == nil {
-		return fmt.Errorf("couldn't find message %s", messageID)
+		return fmt.Errorf("%w %s", errRetryMessageNotFound, messageID)
 	}
 	var fbConsumerMsg *waConsumerApplication.ConsumerApplication
 	if msg.fb != nil {
@@ -314,6 +317,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	cli.incomingRetryRequestCounterLock.Unlock()
 	if internalCounter >= 10 {
 		cli.Log.Warnf("Dropping retry request from %s for %s: internal retry counter is %d", messageID, receipt.Sender, internalCounter)
+		cli.observeRetryReceipt(receipt, node, "too_many_retries")
 		return nil
 	}
 
@@ -355,6 +359,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	// TODO pre-retry callback for fb
 	if cli.PreRetryCallback != nil && !cli.PreRetryCallback(receipt, messageID, retryCount, msg.wa) {
 		cli.Log.Debugf("Cancelled retry receipt in PreRetryCallback")
+		cli.observeRetryReceipt(receipt, node, "rejected_by_callback")
 		return nil
 	}
 
@@ -477,6 +482,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 		return fmt.Errorf("failed to send retry message: %w", err)
 	}
 	cli.Log.Debugf("Sent retry #%d for %s/%s to %s", retryCount, receipt.Chat, messageID, receipt.Sender)
+	cli.observeRetryReceipt(receipt, node, "sent")
 	return nil
 }
 
