@@ -1257,7 +1257,7 @@ func (cli *Client) getMessageContent(
 		content = append(content, *extraParams.additionalNodes...)
 	}
 
-	if buttonType := getButtonTypeFromMessage(message); buttonType != "" {
+	if buttonType := getButtonTypeFromMessage(message); buttonType != "" && !hasBusinessMetaNode(extraParams) {
 		content = append(content, waBinary.Node{
 			Tag: "biz",
 			Content: []waBinary.Node{{
@@ -1267,6 +1267,23 @@ func (cli *Client) getMessageContent(
 		})
 	}
 	return content
+}
+
+// hasBusinessMetaNode reports whether the caller already passes a <biz> or <hsm>
+// node through SendRequestExtra.AdditionalNodes. getButtonTypeFromMessage unwraps
+// DocumentWithCaptionMessage, so a wrapped ListMessage also gets the automatic
+// <biz><list .../></biz> node; a second <biz> makes the WhatsApp server reject the
+// stanza with error 479 (engine list sends already pass their own <biz> node).
+func hasBusinessMetaNode(extraParams nodeExtraParams) bool {
+	if extraParams.additionalNodes == nil {
+		return false
+	}
+	for _, node := range *extraParams.additionalNodes {
+		if node.Tag == "biz" || node.Tag == "hsm" {
+			return true
+		}
+	}
+	return false
 }
 
 func (cli *Client) prepareMessageNode(
